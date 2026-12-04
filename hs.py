@@ -8089,7 +8089,9 @@ def serve(work, port, engine):
         threading.Thread(target=go, daemon=True).start(); return True, ""
 
     class HS(base.H):
-        def _local(self): return self.client_address[0] in ("127.0.0.1", "::1", "localhost")
+        def parse_request(self): return http.server.BaseHTTPRequestHandler.parse_request(self) and req_guard(self)   # 4.70.1
+        def _local(self): return host_is_loop(self)
+        def do_HEAD(self): return base.H.do_HEAD(self) if self._role() else self._deny()   # 4.70.1: HEAD كان يتعدّى الرمز
         def _q(self): return urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         def _role(self):
             if self._local(): return "owner"
@@ -11509,6 +11511,41 @@ def lan_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]; s.close(); return ip
     except Exception: return "127.0.0.1"
+# 4.70.1: حماية السيرفرات المحلية (المكتبة والاستوديو) من المواقع الثانية. بلاغ أمني من مستخدم:
+# موقع مفتوح بالمتصفح كان يقدر يرسل POST لـ 127.0.0.1 (أو يستخدم DNS rebinding) والسيرفر يعتبره المالك.
+LOOP_HOSTS = ("127.0.0.1", "localhost", "::1")
+API_PATHS = ("/hs/", "/api/", "/hub/api")
+def _host_parts(v):
+    v = (v or "").strip().lower()
+    if v.startswith("["): i = v.find("]"); return (v[1:i], v[i + 2:]) if i > 0 else (v, "")
+    name, _, port = v.partition(":"); return name, port
+def host_is_loop(h):
+    """المالك بدون رمز = طلب من نفس الجهاز وعنوانه 127.0.0.1 أو localhost على نفس البورت. أي عنوان ثاني (اسم موقع يشاور على الجهاز) يحتاج الرمز."""
+    if h.client_address[0] not in ("127.0.0.1", "::1"): return False
+    name, port = _host_parts(h.headers.get("Host"))
+    return name in LOOP_HOSTS and port == str(h.server.server_address[1])
+def req_blocked(h):
+    """سبب الرفض أو "": Origin لازم يطابق Host نفسه، وطلبات المواقع الثانية مرفوضة إلا فتح صفحة برابط."""
+    hd = h.headers; path = urllib.parse.urlparse(h.path).path
+    o = hd.get("Origin")
+    if o is not None:
+        o = o.strip().lower(); net = urllib.parse.urlparse(o).netloc if o not in ("", "null") else ""
+        ok = {(hd.get("Host") or "").strip().lower()}
+        if h.client_address[0] in ("127.0.0.1", "::1") and hd.get("X-Forwarded-Host"): ok.add(hd.get("X-Forwarded-Host").split(",")[0].strip().lower())   # Tailscale serve
+        if not net or net not in ok: return "origin"
+    if (hd.get("Sec-Fetch-Site") or "").lower() == "cross-site":
+        nav = h.command in ("GET", "HEAD") and (hd.get("Sec-Fetch-Mode") or "").lower() == "navigate"
+        if not nav or path.startswith(API_PATHS): return "cross-site"
+    return ""
+def req_guard(h):
+    """ينادى من parse_request: يرد 403 ويقفل الاتصال قبل ما ينقرأ الطلب لو جاي من موقع ثاني."""
+    why = req_blocked(h)
+    if not why: return True
+    b = ("blocked: " + why).encode(); h.close_connection = True
+    h.send_response(403); h.send_header("Content-Type", "text/plain; charset=utf-8"); h.send_header("Content-Length", str(len(b))); h.send_header("Connection", "close")
+    h.end_headers()
+    if h.command != "HEAD": h.wfile.write(b)
+    return False
 def hub_serve(root, port):
     import http.server, http.client
     tp = os.path.join(HOME_CFG, "hub-token")
@@ -11546,7 +11583,8 @@ def hub_serve(root, port):
     class HB(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"; timeout = 75
         def log_message(self, *a): pass
-        def _local(self): return self.client_address[0] in ("127.0.0.1", "::1", "localhost")
+        def parse_request(self): return http.server.BaseHTTPRequestHandler.parse_request(self) and req_guard(self)   # 4.70.1
+        def _local(self): return host_is_loop(self)
         def _q(self): return urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         def _ok(self):
             if self._local(): return True
@@ -11574,7 +11612,7 @@ def hub_serve(root, port):
             m = re.search(r"(?:^|;\s*)" + name + r"=([^;]*)", self.headers.get("Cookie") or ""); return m.group(1) if m else None
         def _proxy(self, port):
             body = self._body() if self.command in ("POST", "PUT") else None
-            hd = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade", "cookie")}
+            hd = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade", "cookie", "origin", "x-forwarded-host") and not k.lower().startswith("sec-fetch-")}   # 4.70.1: المكتبة فحصت الأصل
             hd["Host"] = "127.0.0.1:%d" % port
             for attempt in (0, 1):
                 c = conn(port)

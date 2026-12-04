@@ -195,8 +195,28 @@ def do_broll(name, data):
     st = rd('studio.json') or {}; st.setdefault('brNeed', {})[key] = [1, n]; wr('studio.json', st)
     JOB["done"] = json.dumps({"key": key, "frames": n}); JOB["reload"] = True
 
+def _blocked(h):
+    """4.70.1: الطلب لازم يكون لعنوان الجهاز نفسه، ولا يجي من موقع ثاني (Origin غير، أو Sec-Fetch-Site: cross-site)."""
+    host = (h.headers.get('Host') or '').strip().lower()
+    name = host[1:host.find(']')] if host.startswith('[') else host.partition(':')[0]
+    if host and name not in ('127.0.0.1', 'localhost', '::1'): return 'host'
+    o = h.headers.get('Origin')
+    if o is not None and urllib.parse.urlparse(o.strip().lower()).netloc != host: return 'origin'
+    if (h.headers.get('Sec-Fetch-Site') or '').lower() == 'cross-site':
+        if not (h.command in ('GET', 'HEAD') and (h.headers.get('Sec-Fetch-Mode') or '').lower() == 'navigate' and not h.path.startswith('/api/')): return 'cross-site'
+    return ''
+
 class H(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **k): super().__init__(*a, directory=W, **k)
+    def parse_request(self):
+        if not http.server.BaseHTTPRequestHandler.parse_request(self): return False
+        why = _blocked(self)
+        if not why: return True
+        b = ('blocked: ' + why).encode(); self.close_connection = True
+        self.send_response(403); self.send_header('Content-Type', 'text/plain; charset=utf-8'); self.send_header('Content-Length', str(len(b))); self.send_header('Connection', 'close')
+        http.server.BaseHTTPRequestHandler.end_headers(self)
+        if self.command != 'HEAD': self.wfile.write(b)
+        return False
     def log_message(self, *a): pass
     def _json(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode()
