@@ -199,11 +199,12 @@ def _blocked(h):
     """4.70.1: الطلب لازم يكون لعنوان الجهاز نفسه، ولا يجي من موقع ثاني (Origin غير، أو Sec-Fetch-Site: cross-site)."""
     host = (h.headers.get('Host') or '').strip().lower()
     name = host[1:host.find(']')] if host.startswith('[') else host.partition(':')[0]
-    if host and name not in ('127.0.0.1', 'localhost', '::1'): return 'host'
+    if host and (name not in ('127.0.0.1', 'localhost', '::1') or not host.endswith(':' + str(PORT))): return 'host'
     o = h.headers.get('Origin')
     if o is not None and urllib.parse.urlparse(o.strip().lower()).netloc != host: return 'origin'
-    if (h.headers.get('Sec-Fetch-Site') or '').lower() == 'cross-site':
-        if not (h.command in ('GET', 'HEAD') and (h.headers.get('Sec-Fetch-Mode') or '').lower() == 'navigate' and not h.path.startswith('/api/')): return 'cross-site'
+    site = (h.headers.get('Sec-Fetch-Site') or '').lower(); dest = (h.headers.get('Sec-Fetch-Dest') or '').lower()
+    if site in ('cross-site', 'same-site') and h.path.startswith('/api/'): return site
+    if site == 'cross-site' and not (h.command in ('GET', 'HEAD') and (h.headers.get('Sec-Fetch-Mode') or '').lower() == 'navigate' and dest in ('', 'document')): return 'cross-site'
     return ''
 
 class H(http.server.SimpleHTTPRequestHandler):
@@ -225,7 +226,7 @@ class H(http.server.SimpleHTTPRequestHandler):
     def _html(self, name):
         b = open(os.path.join(HERE, name), 'rb').read()
         self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
-    def end_headers(self): self.send_header('Cache-Control', 'no-store'); self.send_header('Accept-Ranges', 'bytes'); super().end_headers()
+    def end_headers(self): self.send_header('Cache-Control', 'no-store'); self.send_header('Accept-Ranges', 'bytes'); self.send_header('X-Frame-Options', 'SAMEORIGIN'); self.send_header('Content-Security-Policy', "frame-ancestors 'self'"); super().end_headers()
     def do_GET(self):
         p = self.path.split('?')[0]
         if p in ('/', '/m', '/m/'): return self._html('studio-mobile.html')

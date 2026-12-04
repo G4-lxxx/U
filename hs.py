@@ -8091,7 +8091,7 @@ def serve(work, port, engine):
     class HS(base.H):
         def parse_request(self): return http.server.BaseHTTPRequestHandler.parse_request(self) and req_guard(self)   # 4.70.1
         def _local(self): return host_is_loop(self)
-        def do_HEAD(self): return base.H.do_HEAD(self) if self._role() else self._deny()   # 4.70.1: HEAD كان يتعدّى الرمز
+        def do_HEAD(self): return base.H.do_HEAD(self) if self._role() == "owner" else self._deny()   # 4.70.1: HEAD كان يتعدّى الرمز، والمراجع ما يحتاجه
         def _q(self): return urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         def _role(self):
             if self._local(): return "owner"
@@ -8112,6 +8112,8 @@ def serve(work, port, engine):
             buf = b"".join(getattr(self, "_headers_buffer", [])).lower()
             if b"content-length:" not in buf and not buf.startswith(b"http/1.1 304") and not buf.startswith(b"http/1.1 204"): self.send_header("Connection", "close"); self.close_connection = True
             if b"cache-control:" not in buf: self.send_header("Cache-Control", "max-age=86400, immutable" if getattr(self, "_cache", False) else "no-store")
+            if b"x-frame-options:" not in buf:
+                for k_, v_ in NO_FRAME.items(): self.send_header(k_, v_)
             self.send_header("Accept-Ranges", "bytes"); http.server.SimpleHTTPRequestHandler.end_headers(self)
         def _file(self, path, ctype, dl=None):
             b = open(path, "rb").read(); self.send_response(200); self.send_header("Content-Type", ctype)
@@ -11514,7 +11516,7 @@ def lan_ip():
 # 4.70.1: حماية السيرفرات المحلية (المكتبة والاستوديو) من المواقع الثانية. بلاغ أمني من مستخدم:
 # موقع مفتوح بالمتصفح كان يقدر يرسل POST لـ 127.0.0.1 (أو يستخدم DNS rebinding) والسيرفر يعتبره المالك.
 LOOP_HOSTS = ("127.0.0.1", "localhost", "::1")
-API_PATHS = ("/hs/", "/api/", "/hub/api")
+API_PATHS = ("/hs/", "/api/", "/hub/api", "/hs-wave.js", "/hub/thumb/")
 def _host_parts(v):
     v = (v or "").strip().lower()
     if v.startswith("["): i = v.find("]"); return (v[1:i], v[i + 2:]) if i > 0 else (v, "")
@@ -11533,10 +11535,16 @@ def req_blocked(h):
         ok = {(hd.get("Host") or "").strip().lower()}
         if h.client_address[0] in ("127.0.0.1", "::1") and hd.get("X-Forwarded-Host"): ok.add(hd.get("X-Forwarded-Host").split(",")[0].strip().lower())   # Tailscale serve
         if not net or net not in ok: return "origin"
-    if (hd.get("Sec-Fetch-Site") or "").lower() == "cross-site":
-        nav = h.command in ("GET", "HEAD") and (hd.get("Sec-Fetch-Mode") or "").lower() == "navigate"
-        if not nav or path.startswith(API_PATHS): return "cross-site"
+    site = (hd.get("Sec-Fetch-Site") or "").lower(); dest = (hd.get("Sec-Fetch-Dest") or "").lower()
+    # الـ API لنفس الصفحة بس: ولا موقع ثاني ولا بورت ثاني على نفس الجهاز (same-site)
+    if site in ("cross-site", "same-site") and path.startswith(API_PATHS): return site
+    if site == "cross-site":
+        # من موقع ثاني: فتح صفحة برابط بس، مو داخل إطار (يمنع الخداع بالضغط clickjacking)
+        nav = h.command in ("GET", "HEAD") and (hd.get("Sec-Fetch-Mode") or "").lower() == "navigate" and dest in ("", "document")
+        if not nav: return "cross-site"
+    if site == "same-site" and dest in ("iframe", "frame", "embed", "object"): return "frame"
     return ""
+NO_FRAME = {"X-Frame-Options": "SAMEORIGIN", "Content-Security-Policy": "frame-ancestors 'self'"}   # 4.70.1: صفحات الاستوديو ما تنفتح داخل إطار موقع ثاني
 def req_guard(h):
     """ينادى من parse_request: يرد 403 ويقفل الاتصال قبل ما ينقرأ الطلب لو جاي من موقع ثاني."""
     why = req_blocked(h)
@@ -11546,6 +11554,10 @@ def req_guard(h):
     h.end_headers()
     if h.command != "HEAD": h.wfile.write(b)
     return False
+# 4.70.1: أوامر المكتبة اللي تغيّر شي أو تشغّل برامج: ما تشتغل بطلب GET (صورة أو رابط من موقع ثاني)
+HUB_POST_ONLY = {"shutdown", "restart", "stop_agent", "stop_export", "claude_term", "codex_term", "codex_link", "codex_unlink", "agent_set", "ytdlp_install",
+                 "awake", "screen_off", "notify_test", "trash", "rename", "dup", "retry", "resume", "revert", "open", "prep", "ep_build", "ep_more", "ep_speaker",
+                 "factory", "script_save", "script_del", "script_ai", "mcp_add", "mcp_rm", "api_add", "api_rm", "perf_import", "link", "claude_auth", "codex_auth", "cpu"}
 def hub_serve(root, port):
     import http.server, http.client
     tp = os.path.join(HOME_CFG, "hub-token")
@@ -11598,7 +11610,7 @@ def hub_serve(root, port):
         def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
             b = body if isinstance(body, bytes) else body.encode("utf-8"); self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
             if "Cache-Control" not in (extra or {}): self.send_header("Cache-Control", "no-store")
-            for k, v in (extra or {}).items(): self.send_header(k, v)
+            for k, v in {**NO_FRAME, **(extra or {})}.items(): self.send_header(k, v)
             self.end_headers(); self.wfile.write(b)
         def _json(self, code, o, extra=None): self._send(code, json.dumps(o, ensure_ascii=False), extra=extra)
         def _deny(self):
@@ -11640,7 +11652,7 @@ def hub_serve(root, port):
                 POOL.c.pop(port, None)
         def _route(self):
             u = urllib.parse.urlparse(self.path); p = u.path; q = self._q()
-            if p == "/hub/api/ping": return self._json(200, {"hub": True, "version": VERSION, "root": HERE})
+            if p == "/hub/api/ping": return self._json(200, {"hub": True, "version": VERSION, **({"root": HERE} if self._local() else {})})   # 4.70.1: المسار فيه اسم المستخدم
             if not self._ok(): return self._deny()
             if (q.get("k") or [""])[0] == TOKEN and not self._local() and ("hs_k=" + TOKEN) not in (self.headers.get("Cookie") or ""):
                 self.send_response(302); self.send_header("Set-Cookie", "hs_k=%s; Path=/; Max-Age=2592000; SameSite=Lax" % TOKEN); self.send_header("Location", p or "/library"); self.send_header("Content-Length", "0"); self.end_headers(); return
@@ -11706,6 +11718,7 @@ def hub_serve(root, port):
             try: self._route()
             except (BrokenPipeError, ConnectionResetError): pass
         def _api(self, a, q):
+            if a in HUB_POST_ONLY and self.command != "POST": return self._json(405, {"ok": False, "msg": "POST only"})   # 4.70.1
             if self.command == "POST" and a not in ("upload", "identity_file", "lut"):
                 try: data = json.loads(self._body() or b"{}")
                 except Exception: data = {}
