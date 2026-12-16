@@ -18,8 +18,8 @@ S=os.path.abspath(sys.argv[1])+"/"
 import json
 SR=48000
 _c=json.load(open(S+"caps.json"))
-_s=json.load(open(S+"sfx.json"))
-VEND=_c["total"]; OUTRO=_s["outro"]; DUR=VEND+OUTRO
+_s=json.load(open(S+"sfx.json")) if os.path.isfile(S+"sfx.json") else {"outro":0}   # بدونه: صمت بلا ختام
+VEND=_c["total"]; OUTRO=float(_s.get("outro") or 0); DUR=VEND+OUTRO
 n=int(DUR*SR)+SR
 buf=np.zeros(n)
 rng=np.random.RandomState(11)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Hojas Studio 4.69 — استوديو مونتاج بمحرّكه (مجلد engine بجنب هذا الملف، بدون أي مكتبة خارجية).
+"""Hojas Studio 4.70 — استوديو مونتاج بمحرّكه (مجلد engine بجنب هذا الملف، بدون أي مكتبة خارجية).
 
   python hs.py open   <work> [--engine <مجلد المحرّك>] [--port 8800] [--no-browser]
         يشغّل الخادم بالخلفية ويفتح المتصفح. شغّله أول ما تبدأ المونتاج، حتى قبل ما يجهز أي ملف.
@@ -1763,7 +1763,9 @@ def tk_view(work):
     cm = cutmap_mod()
     for it in data["items"]:
         it["out"] = round(cm.src_to_out(cur, o_off, (it["s"] + it["e"]) / 2), 2) if cur and cm.src_to_out(cur, o_off, (it["s"] + it["e"]) / 2) is not None else None
-    pending = not _same_keep(cur, new)
+    # الحذف اللي بمكان مقصوص أصلاً (جملة اخترعها التفريغ على سكتة) ما يغيّر القص، بس الكابشن يقرأ applied: فهو بعد لازم يتطبّق
+    _rd = lambda rr: [[round(float(a), 2), round(float(b), 2)] for a, b in (rr or [])]
+    pending = not _same_keep(cur, new) or _rd(dr) != _rd(data.get("applied"))
     return {"ok": True, **data, "raw": round(raw, 2), "kept": round(sum(b - a for a, b in new), 2), "now": round(sum(b - a for a, b in cur), 2), "keep": new, "pending": pending,
             "gone": round(sum(b - a for a, b in dr), 1), "labels": T.TAGS}
 def raw_audio(work, s, e, out):
